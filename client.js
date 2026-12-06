@@ -209,6 +209,7 @@ window.__ModuleLoader__.load({
       const [result, setResult] = useState(null)
       const [security, setSecurity] = useState(null)
       const [notice, setNotice] = useState('')
+      const [chatSkill, setChatSkill] = useState(null)
 
       async function runAnalyze(deeper) {
         setBusy(true)
@@ -319,7 +320,13 @@ window.__ModuleLoader__.load({
               )),
               h('tbody', null, result.skills.map((skill, index) => h('tr', { key: index },
                 h('td', { style: S.nameCell }, skill.name),
-                h('td', { style: S.cell }, skill.summary || skill.description || '—'),
+                h('td', { style: S.cell },
+                  h('div', null, skill.summary || skill.description || '—'),
+                  h('button', {
+                    style: S.linkBtn,
+                    onClick: () => setChatSkill({ name: skill.name, description: skill.summary || skill.description || skill.name }),
+                  }, 'Ask about this skill'),
+                ),
                 h('td', { style: S.cell }, h('button', { style: S.btnPrimary, disabled: busy, onClick: () => runInstall(skill) }, 'Install')),
               ))),
             )
@@ -328,6 +335,7 @@ window.__ModuleLoader__.load({
           h('button', { style: S.btn, onClick: props.onClose }, 'Cancel'),
           h('button', { style: S.btnPrimary, disabled: busy, onClick: () => runAnalyze(false) }, busy ? 'Analyzing…' : 'Analyze'),
         ),
+        chatSkill !== null ? h(ChatDialog, { skill: chatSkill, onClose: () => setChatSkill(null) }) : null,
       )
     }
 
@@ -343,6 +351,27 @@ window.__ModuleLoader__.load({
         const node = logRef.current
         if (node) node.scrollTop = node.scrollHeight
       }, [messages])
+
+      /** Plain-text transcript of the discussion, used as a new session draft. */
+      function transcript() {
+        const lines = [`Skill: ${skill.name}`]
+        if (skill.description) lines.push(`Description: ${skill.description}`)
+        for (let index = 1; index < messages.length; index += 1) {
+          const message = messages[index]
+          lines.push('', `${message.role === 'user' ? 'Q' : 'A'}: ${message.text}`)
+        }
+        return lines.join('\n')
+      }
+
+      /** Open a new session with the transcript prefilled in its draft. */
+      function moveToNewSession() {
+        try {
+          workspace?.startSession(undefined, { prompt: transcript(), whenDraftExists: 'replace' })
+        } catch {
+          // the workspace service is not available
+        }
+        props.onClose()
+      }
 
       async function send() {
         const text = question.trim()
@@ -364,9 +393,13 @@ window.__ModuleLoader__.load({
         h('div', { ref: logRef, style: S.chatLog },
           messages.map((message, index) => h('div', { key: index, style: message.role === 'user' ? S.bubbleUser : S.bubbleBot }, message.text)),
         ),
-        h('div', { style: { display: 'flex', gap: 8 } },
+        h('div', { style: { display: 'flex', gap: 8, alignItems: 'center' } },
+          h('button', {
+            style: S.btn, disabled: busy, onClick: moveToNewSession,
+            title: 'Continue this discussion in a new session',
+          }, 'New session'),
           h('input', {
-            style: S.input, value: question, placeholder: 'Ask a follow-up question…',
+            style: { ...S.input, flex: '1 1 auto' }, value: question, placeholder: 'Ask a follow-up question…',
             onChange: (event) => setQuestion(event.target.value),
             onKeyDown: (event) => { if (event.key === 'Enter') send() },
           }),
@@ -378,6 +411,8 @@ window.__ModuleLoader__.load({
     // Client layout service, captured in apply so the panel can select itself
     // and close back to the Conversation.
     let layout = null
+    // Client workspace service, used to open a new session with a discussion transcript.
+    let workspace = null
 
     function SkillsGlyph(props) {
       const size = props !== null && props !== undefined && typeof props.size === 'number' ? props.size : 18
@@ -433,6 +468,9 @@ window.__ModuleLoader__.load({
       apply(ctx) {
         ctx.inject(['layout'], (scoped) => {
           layout = scoped.layout
+        })
+        ctx.inject(['uiWorkspace'], (scoped) => {
+          workspace = scoped.uiWorkspace
         })
         ctx.slots.inject('main', () => ctx.slots.register({
           name: 'main', key: 'skills',

@@ -210,6 +210,8 @@ window.__ModuleLoader__.load({
       const [security, setSecurity] = useState(null)
       const [notice, setNotice] = useState('')
       const [chatSkill, setChatSkill] = useState(null)
+      const [forceArmed, setForceArmed] = useState(false)
+      const [installError, setInstallError] = useState(null)
 
       async function runAnalyze(deeper) {
         setBusy(true)
@@ -226,10 +228,44 @@ window.__ModuleLoader__.load({
         }
       }
 
+      /** Summary of findings for the refine prompt. */
+      function findingSummary(findings) {
+        if (!Array.isArray(findings) || findings.length === 0) return ''
+        const counts = {}
+        for (const finding of findings) counts[finding.severity] = (counts[finding.severity] ?? 0) + 1
+        const critical = findings.filter((finding) => finding.severity === 'critical').slice(0, 8)
+          .map((finding) => `${finding.id} at ${finding.file}:${finding.line}`)
+        return `Findings: ${Object.entries(counts).map(([severity, count]) => `${severity}:${count}`).join(', ')}`
+          + (critical.length > 0 ? `. First critical: ${critical.join(' | ')}` : '')
+      }
+
+      /** Open the discussion in a new session with the failure reason. */
+      function refineInSession(skill, reason, findings) {
+        const lines = [
+          `Help me review and adapt the skill "${skill.name}".`,
+          `Repository: ${url}`,
+          skill.path ? `Path: ${skill.path}` : '',
+          `Reason: ${reason}`,
+          findingSummary(findings),
+          '',
+          'Fetch the skill source from the repository, explain what is risky or why it cannot be installed, and propose a safe version I can install.',
+        ]
+        const prompt = lines.filter((line) => line !== '').join('\n')
+        try {
+          workspace?.startSession(undefined, { prompt, whenDraftExists: 'replace' })
+        } catch {
+          // the workspace service is not available
+        }
+        setSecurity(null)
+        setInstallError(null)
+        props.onClose()
+      }
+
       async function runInstall(skill) {
         setBusy(true)
         setError('')
         setNotice('')
+        setForceArmed(false)
         try {
           const data = await api('install', { url, ref: result?.ref, path: skill.path, confirm: false })
           if (data.ok) {
@@ -237,19 +273,21 @@ window.__ModuleLoader__.load({
             setSecurity(null)
             if (props.onInstalled) props.onInstalled()
           } else if (data.needsConfirm) {
-            setSecurity(data)
+            setSecurity({ ...data, skill })
+          } else if (data.verdict === 'block') {
+            setSecurity({ ...data, skill })
           } else {
-            setError(data.error || 'install failed')
-            if (data.verdict === 'block') setSecurity(data)
+            setInstallError({ skill, message: data.error || 'install failed' })
           }
         } catch (caught) {
-          setError(caught.message)
+          setInstallError({ skill, message: caught.message })
         } finally {
           setBusy(false)
         }
       }
 
       async function confirmInstall() {
+        const skill = security?.skill
         setBusy(true)
         setError('')
         try {
@@ -258,11 +296,33 @@ window.__ModuleLoader__.load({
             setNotice('Installed: ' + (data.installedPath || data.name))
             setSecurity(null)
             if (props.onInstalled) props.onInstalled()
+          } else if (data.verdict) {
+            setSecurity({ ...data, skill })
           } else {
-            setError(data.error || 'install failed')
+            setInstallError({ skill, message: data.error || 'install failed' })
           }
         } catch (caught) {
-          setError(caught.message)
+          setInstallError({ skill, message: caught.message })
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      async function forceInstall(skill) {
+        setBusy(true)
+        setError('')
+        try {
+          const data = await api('install', { url, ref: result?.ref, path: skill.path, confirm: true, force: true })
+          if (data.ok) {
+            setNotice('Installed: ' + (data.installedPath || skill.name))
+            setSecurity(null)
+            setForceArmed(false)
+            if (props.onInstalled) props.onInstalled()
+          } else {
+            setInstallError({ skill, message: data.error || 'install failed' })
+          }
+        } catch (caught) {
+          setInstallError({ skill, message: caught.message })
         } finally {
           setBusy(false)
         }
@@ -278,14 +338,40 @@ window.__ModuleLoader__.load({
       }
 
       if (security !== null) {
-        return h(Dialog, { title: security.verdict === 'block' ? 'Blocked by the security scan' : 'Security warnings' },
-          h('div', { style: S.small }, security.verdict === 'block'
-            ? 'This skill contains critical findings and was not installed.'
+        const isBlock = security.verdict === 'block'
+        const skill = security.skill
+        return h(Dialog, {
+          title: isBlock ? 'Blocked by the security scan' : 'Security warnings',
+          onClose: () => { setSecurity(null); setForceArmed(false) },
+        },
+          h('div', { style: S.small }, isBlock
+            ? 'This skill contains critical findings and was not installed. You can install it anyway at your own risk, or move the review to a new session.'
             : 'This skill contains warnings. Review them before installing.'),
           h('div', { style: { marginTop: 10 } }, renderFindings(security.findings)),
+          forceArmed
+            ? h('div', { style: { ...S.small, color: 'var(--dsw-alias-state-error-primary)', marginTop: 8 } },
+                isBlock
+                  ? 'Click again to install anyway. The critical findings stay in the installed skill.'
+                  : 'Click again to confirm the install despite the warnings.')
+            : null,
           h('div', { style: S.rowSpread },
-            h('button', { style: S.btn, onClick: () => { setSecurity(null) } }, 'Close'),
-            security.verdict !== 'block' ? h('button', { style: S.btnPrimary, disabled: busy, onClick: confirmInstall }, 'Install anyway') : null,
+            h('button', { style: S.btn, onClick: () => { setSecurity(null); setForceArmed(false) } }, 'Close'),
+            h('button', {
+              style: S.btn,
+              onClick: () => refineInSession(skill, isBlock ? 'Blocked by the static security scan.' : 'The scan reported warnings.', security.findings),
+            }, 'Refine in new session'),
+            h('button', {
+              style: forceArmed ? S.btnDanger : (isBlock ? S.btn : S.btnPrimary),
+              disabled: busy,
+              onClick: () => {
+                if (!forceArmed) {
+                  setForceArmed(true)
+                  return
+                }
+                if (isBlock) forceInstall(skill)
+                else confirmInstall()
+              },
+            }, busy ? '…' : 'Install anyway'),
           ),
         )
       }
@@ -336,6 +422,13 @@ window.__ModuleLoader__.load({
           h('button', { style: S.btnPrimary, disabled: busy, onClick: () => runAnalyze(false) }, busy ? 'Analyzing…' : 'Analyze'),
         ),
         chatSkill !== null ? h(ChatDialog, { skill: chatSkill, onClose: () => setChatSkill(null) }) : null,
+        installError !== null ? h(Dialog, { title: 'Install failed', onClose: () => setInstallError(null) },
+          h('div', { style: S.small }, installError.message),
+          h('div', { style: S.rowSpread },
+            h('button', { style: S.btn, onClick: () => setInstallError(null) }, 'Close'),
+            h('button', { style: S.btnPrimary, onClick: () => refineInSession(installError.skill, installError.message, null) }, 'Refine in new session'),
+          ),
+        ) : null,
       )
     }
 

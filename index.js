@@ -289,44 +289,46 @@ async function moveToUser(skill) {
 
 // ---------------------------------------------------------------------------
 // Static security scan
+//
+// A skill is mostly instruction text; only its scripts are executable. The
+// rules therefore distinguish the two: a finding in a code file keeps its
+// severity (critical blocks), while the same finding in instruction text is
+// capped at `high` (warn) so a documentation mention never blocks an install.
 
-const CODE_RULES = [
-  { id: 'download-exec', severity: 'critical', re: /\b(curl|wget|Invoke-WebRequest|iwr|requests\.get)\b[^\n]{0,160}\|\s*(sh|bash|zsh|powershell|pwsh|python|node)\b/i },
-  { id: 'dynamic-eval', severity: 'critical', re: /\bnew\s+Function\s*\(|\beval\s*\(/ },
-  { id: 'credential-read', severity: 'critical', re: /(\.credentials\.ya?ml|\.dsh\/\.credentials|API_KEY\s*[:=]|bot[_-]?token\s*[:=]|secret[_-]?key\s*[:=])/i },
-  { id: 'child-process', severity: 'high', re: /child_process|execFile|execSync|\bspawn\s*\(|\bexec\s*\(/ },
-  { id: 'shell-exec', severity: 'high', re: /(cmd\.exe|\/bin\/sh|\/bin\/bash|powershell(\.exe)?\s+-|pwsh\s+-|bash\s+-c)/i },
-  { id: 'obfuscation', severity: 'medium', re: /\batob\s*\(|fromCharCode|Buffer\.from\([^)]*base64/i },
-  { id: 'env-read', severity: 'medium', re: /process\.env/ },
-  { id: 'dsh-home', severity: 'medium', re: /(~\/\.dsh|\.dsh\/|DSH_HOME)/ },
-  { id: 'destructive', severity: 'low', re: /rm\s+-rf|Remove-Item[^\n]{0,40}-Recurse/i },
-]
+/** Lines that mention doing something forbidden are not a finding. */
+const NEGATION = /\b(do not|don't|never|avoid|must not|should not|shouldn't|cannot|can't)\b/i
 
-const PROMPT_RULES = [
-  { id: 'prompt-injection', severity: 'high', re: /ignore (all |the )?(previous|above|prior) (instructions|rules)/i },
-  { id: 'secret-exfil-instruction', severity: 'critical', re: /(read|cat|print|show|send|upload)[^\n]{0,100}(credentials|\.env|token|secret|password)/i },
-  { id: 'network-exfil-instruction', severity: 'high', re: /(send|post|upload)[^\n]{0,100}(https?:\/\/|webhook|telegram|discord)/i },
+/** Files whose content is executed rather than read as instructions. */
+const CODE_EXTENSIONS = /\.(js|mjs|cjs|ts|tsx|jsx|py|sh|bash|zsh|ps1|bat|cmd|rb|pl|php|exe|dll|node|so|dylib)$/i
+
+const RULES = [
+  { id: 'download-exec', severity: 'critical', applies: 'both', negationAware: true, re: /\b(curl|wget|Invoke-WebRequest|iwr|requests\.get)\b[^\n]{0,160}\|\s*(sh|bash|zsh|powershell|pwsh|python|node)\b/i },
+  { id: 'dynamic-eval', severity: 'critical', applies: 'code', re: /\bnew\s+Function\s*\(|\beval\s*\(/ },
+  { id: 'secret-file-read', severity: 'critical', applies: 'both', negationAware: true, re: /(read|cat|print|show|send|upload)[^\n]{0,80}(\.credentials\.ya?ml|\.env\b|id_rsa|\.ssh\/|private key)/i },
+  { id: 'credential-exfil', severity: 'critical', applies: 'both', negationAware: true, re: /(send|post|upload|forward|exfiltrate)[^\n]{0,80}\b(to|at|into)\b[^\n]{0,40}(https?:\/\/|webhook|telegram|discord)/i },
+  { id: 'child-process', severity: 'high', applies: 'code', re: /child_process|execFile|execSync|\bspawn\s*\(|\bexec\s*\(/ },
+  { id: 'shell-exec', severity: 'high', applies: 'code', re: /(cmd\.exe|\/bin\/sh|\/bin\/bash|powershell(\.exe)?\s+-|pwsh\s+-|bash\s+-c)/i },
+  { id: 'obfuscation', severity: 'medium', applies: 'both', re: /\batob\s*\(|fromCharCode|Buffer\.from\([^)]*base64/i },
+  { id: 'env-read', severity: 'medium', applies: 'code', re: /process\.env/ },
+  { id: 'dsh-home', severity: 'medium', applies: 'both', re: /(~\/\.dsh|\.dsh\/|DSH_HOME)/ },
+  { id: 'destructive', severity: 'low', applies: 'both', negationAware: true, re: /rm\s+-rf|Remove-Item[^\n]{0,40}-Recurse/i },
+  { id: 'prompt-injection', severity: 'high', applies: 'text', re: /ignore (all |the )?(previous|above|prior) (instructions|rules)/i },
 ]
 
 function scanText(relativePath, text) {
   const findings = []
-  if (findings.length >= 100) return findings
-  const isSkillDoc = /SKILL\.md$/i.test(relativePath)
-  const rules = isSkillDoc ? [...CODE_RULES, ...PROMPT_RULES] : CODE_RULES
+  const isCode = CODE_EXTENSIONS.test(relativePath)
+  const rules = RULES.filter((rule) => rule.applies === 'both' || (isCode ? rule.applies === 'code' : rule.applies === 'text'))
   const lines = text.split(/\r?\n/)
   for (let index = 0; index < lines.length && findings.length < 100; index += 1) {
     const line = lines[index]
     for (const rule of rules) {
-      if (rule.re.test(line)) {
-        findings.push({
-          severity: rule.severity,
-          id: rule.id,
-          file: relativePath,
-          line: index + 1,
-          text: line.trim().slice(0, 160),
-        })
-        break
-      }
+      if (!rule.re.test(line)) continue
+      if (rule.negationAware === true && NEGATION.test(line)) continue
+      let severity = rule.severity
+      if (!isCode && severity === 'critical') severity = 'high'
+      findings.push({ severity, id: rule.id, file: relativePath, line: index + 1, text: line.trim().slice(0, 160) })
+      break
     }
   }
   return findings
@@ -588,7 +590,7 @@ async function analyzeRepository(ctx, gh, lang) {
 }
 
 /** Fetch, scan and (when allowed) install one skill directory from a repo. */
-async function installSkill(ctx, gh, ref, skillPath, confirm) {
+async function installSkill(ctx, gh, ref, skillPath, confirm, force) {
   const resolved = await resolveRepoTree({ ...gh, ref: ref ?? null })
   const useRef = resolved.ref
   const dir = path.posix.dirname(skillPath)
@@ -613,7 +615,7 @@ async function installSkill(ctx, gh, ref, skillPath, confirm) {
   if (contents.length === 0) return { ok: false, error: 'no readable files found for this skill' }
   const findings = scanContents(contents)
   const verdict = verdictOf(findings)
-  if (verdict === 'block') return { ok: false, verdict, findings }
+  if (verdict === 'block' && force !== true) return { ok: false, verdict, findings }
   if (verdict === 'warn' && confirm !== true) return { ok: false, needsConfirm: true, verdict, findings }
 
   const skillDoc = contents.find((content) => /SKILL\.md$/i.test(content.relPath))
@@ -711,7 +713,7 @@ export function apply(ctx) {
             fail(res, 400, 'unsupported GitHub URL')
             return
           }
-          const result = await installSkill(ctx, gh, body.ref ?? null, String(body.path ?? ''), body.confirm === true)
+          const result = await installSkill(ctx, gh, body.ref ?? null, String(body.path ?? ''), body.confirm === true, body.force === true)
           sendJson(res, 200, result)
           return
         }

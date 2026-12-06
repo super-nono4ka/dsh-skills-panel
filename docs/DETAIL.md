@@ -12,12 +12,13 @@ plugins, and lets the user manage the ones that live on disk.
   root's `.disabled` folder; a disabled skill is no longer loaded.
 - **Delete** a filesystem skill by moving it into `<root>/.trash` (recoverable).
 - **Move to user** a project-scoped skill into `<DSH_HOME>/skills`.
-- **Install from GitHub** by URL (`https://github.com/owner/repo` or
-  `https://github.com/owner/repo/tree/ref/path` or `github:owner/repo`).
-- **Analyze a repository**: finds `SKILL.md` files up to two directories deep,
-  summarizes each skill in the requested language, and offers a per-skill
-  install button. If nothing is found, the panel asks before searching one
-  directory deeper.
+- **Install from GitHub** by URL (`https://github.com/owner/repo`,
+  `https://github.com/owner/repo/tree/ref/path` or `github:owner/repo`) **or from
+  a local folder** on this machine.
+- **Analyze a repository or a local folder**: finds `SKILL.md` files up to two
+  directories deep, summarizes each skill in the requested language, and offers a
+  per-skill install button. If nothing is found, the panel asks before searching
+  one directory deeper.
 - **Security scan** runs before every install: it blocks critical findings
   (download-and-execute, dynamic eval, credential reads, destructive shell) and
   warns on high findings (child processes, network plus secrets, prompt

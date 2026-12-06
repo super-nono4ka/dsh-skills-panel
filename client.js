@@ -203,6 +203,7 @@ window.__ModuleLoader__.load({
     /** GitHub install + analyze dialog with the result table and install buttons. */
     function InstallDialog(props) {
       const [url, setUrl] = useState('')
+      const [mode, setMode] = useState('github')
       const [lang, setLang] = useState('ru')
       const [busy, setBusy] = useState(false)
       const [error, setError] = useState('')
@@ -218,7 +219,9 @@ window.__ModuleLoader__.load({
         setError('')
         setNotice('')
         try {
-          const data = await api('analyze', { url, lang, deeper: deeper === true })
+          const data = await api('analyze', mode === 'local'
+            ? { localPath: url, lang, deeper: deeper === true }
+            : { url, lang, deeper: deeper === true })
           setResult(data)
           if (data.empty) setError('No SKILL.md found in this repository.')
         } catch (caught) {
@@ -243,7 +246,7 @@ window.__ModuleLoader__.load({
       function refineInSession(skill, reason, findings) {
         const lines = [
           `Help me review and adapt the skill "${skill.name}".`,
-          `Repository: ${url}`,
+          mode === 'local' ? `Local path: ${url}` : `Repository: ${url}`,
           skill.path ? `Path: ${skill.path}` : '',
           `Reason: ${reason}`,
           findingSummary(findings),
@@ -267,7 +270,9 @@ window.__ModuleLoader__.load({
         setNotice('')
         setForceArmed(false)
         try {
-          const data = await api('install', { url, ref: result?.ref, path: skill.path, confirm: false })
+          const data = await api('install', mode === 'local'
+            ? { localPath: url, path: skill.path, confirm: false }
+            : { url, ref: result?.ref, path: skill.path, confirm: false })
           if (data.ok) {
             setNotice('Installed: ' + (data.installedPath || skill.name))
             setSecurity(null)
@@ -291,7 +296,9 @@ window.__ModuleLoader__.load({
         setBusy(true)
         setError('')
         try {
-          const data = await api('install', { url, ref: result?.ref, path: security.path, confirm: true })
+          const data = await api('install', mode === 'local'
+            ? { localPath: url, path: security.path, confirm: true }
+            : { url, ref: result?.ref, path: security.path, confirm: true })
           if (data.ok) {
             setNotice('Installed: ' + (data.installedPath || data.name))
             setSecurity(null)
@@ -312,7 +319,9 @@ window.__ModuleLoader__.load({
         setBusy(true)
         setError('')
         try {
-          const data = await api('install', { url, ref: result?.ref, path: skill.path, confirm: true, force: true })
+          const data = await api('install', mode === 'local'
+            ? { localPath: url, path: skill.path, confirm: true, force: true }
+            : { url, ref: result?.ref, path: skill.path, confirm: true, force: true })
           if (data.ok) {
             setNotice('Installed: ' + (data.installedPath || skill.name))
             setSecurity(null)
@@ -377,9 +386,14 @@ window.__ModuleLoader__.load({
       }
 
       return h(Dialog, { title: 'GitHub', onClose: props.onClose },
+        h('div', { style: { display: 'flex', gap: 6, marginBottom: 8 } },
+          h('button', { style: mode === 'github' ? S.btnPrimary : S.btn, onClick: () => setMode('github') }, 'GitHub'),
+          h('button', { style: mode === 'local' ? S.btnPrimary : S.btn, onClick: () => setMode('local') }, 'Local folder'),
+        ),
         h('div', { style: { display: 'flex', gap: 8 } },
           h('input', {
-            style: S.input, value: url, placeholder: 'https://github.com/owner/repo[/tree/ref/path]',
+            style: S.input, value: url,
+            placeholder: mode === 'local' ? 'D:\\path\\to\\skills' : 'https://github.com/owner/repo[/tree/ref/path]',
             onChange: (event) => setUrl(event.target.value),
           }),
           h('select', { style: { ...S.btn, padding: '4px 6px' }, value: lang, onChange: (event) => setLang(event.target.value) },
@@ -396,6 +410,9 @@ window.__ModuleLoader__.load({
               + '   ·   ⬇ ' + (result.stats.downloads !== null && result.stats.downloads !== undefined ? result.stats.downloads : 0)
               + '   ·   ' + url,
             )
+          : null,
+        result !== null && result.local === true
+          ? h('div', { style: { ...S.small, marginTop: 10 } }, 'Local: ' + url)
           : null,
         result !== null && Array.isArray(result.skills) && result.skills.length > 0
           ? h('table', { style: { ...S.table, marginTop: 12 } },

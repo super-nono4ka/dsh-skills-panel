@@ -14,23 +14,28 @@ anything is written to disk.
 - **Delete** a filesystem skill by moving it into `<root>/.trash` (recoverable).
 - **Move to user** a project-scoped skill into `<DSH_HOME>/skills`.
 - **Install from GitHub** by URL (`https://github.com/owner/repo`,
-  `https://github.com/owner/repo/tree/ref/path`, `github:owner/repo`) or from a
-  directory containing `SKILL.md`.
-- **Analyze a repository**: finds `SKILL.md` files up to two directories deep,
-  summarizes each skill in the requested language (EN/RU), shows the repo's
-  stars and release downloads, and offers a per-skill install button.
+  `https://github.com/owner/repo/tree/ref/path`, `github:owner/repo`) **or from a
+  local folder** on this machine; both sources share the same analysis, security
+  scan and install pipeline.
+- **Analyze a repository or a local folder**: finds `SKILL.md` files up to two
+  directories deep, summarizes each skill in the requested language (EN/RU),
+  shows the repo's stars and release downloads, and offers a per-skill install
+  button. The local-folder mode works on any directory, including one with
+  several skill subfolders.
 - **Security scan** before every install: critical findings block the install;
-  warnings require explicit confirmation. The scan covers code and instructions
+  warnings require a second confirmation. The scan covers code and instructions
   (download-and-execute, dynamic eval, credential reads, destructive shell,
-  secret exfiltration, prompt injection).
+  secret exfiltration, prompt injection). Instruction text is capped at a
+  warning; only executable scripts can block.
 - **Ask about a skill**: a small window answers follow-up questions about a
   skill through the configured model.
 
-## Where it appears
+## How to use
 
-- **Settings → Skills** — the same table inside the settings panel.
-- **Sidebar top list** — a `Skills` row beside Plugins / Plugin Market opens the
-  panel in the conversation area; the sidebar stays visible.
+Open **Settings → Skills**, or the **Skills** row in the sidebar. The table
+lists name, description and the three per-row actions. The bottom bar holds the
+source dialog: switch between **GitHub** and **Local folder**, enter a URL or a
+path, and press **Analyze** to see the skills before installing one.
 
 ## Install
 

@@ -535,10 +535,10 @@ function languageName(code) {
   return LANGUAGE_NAMES[code] ?? 'English'
 }
 
-async function summarizeSkill(ctx, gh, raw, name, description, lang) {
+async function summarizeText(ctx, sourceLabel, raw, name, description, lang) {
   const language = languageName(lang)
   const prompt = [
-    `Repository: ${gh.owner}/${gh.repo}`,
+    sourceLabel,
     `Skill: ${name}`,
     `Description: ${description}`,
     '',
@@ -554,6 +554,78 @@ async function summarizeSkill(ctx, gh, raw, name, description, lang) {
   } catch {
     return description
   }
+}
+
+async function summarizeSkill(ctx, gh, raw, name, description, lang) {
+  return summarizeText(ctx, `Repository: ${gh.owner}/${gh.repo}`, raw, name, description, lang)
+}
+
+/** Expand a leading `~` to the home directory. */
+function expandHome(input) {
+  const text = String(input ?? '').trim()
+  if (text === '~') return os.homedir()
+  if (text.startsWith('~/') || text.startsWith('~\\')) return path.join(os.homedir(), text.slice(2))
+  return text
+}
+
+/** Find SKILL.md files under a local directory, bounded by directory depth. */
+async function findLocalSkillDocs(rootInput, maxDepth) {
+  const base = path.resolve(expandHome(rootInput))
+  const baseStat = await statSafe(base)
+  if (baseStat === null || !baseStat.isDirectory()) {
+    throw Object.assign(new Error('local path is not a directory'), { status: 400 })
+  }
+  const out = []
+  async function visit(dir, depth) {
+    const file = path.join(dir, 'SKILL.md')
+    const fileStat = await statSafe(file)
+    if (fileStat !== null && fileStat.isFile()) out.push(file)
+    if (depth >= maxDepth) return
+    let names = []
+    try {
+      names = await fsp.readdir(dir)
+    } catch {
+      return
+    }
+    for (const name of names) {
+      if (name.startsWith('.') || name === 'node_modules') continue
+      const child = path.join(dir, name)
+      const childStat = await statSafe(child)
+      if (childStat !== null && childStat.isDirectory()) await visit(child, depth + 1)
+    }
+  }
+  await visit(base, 0)
+  return out
+}
+
+/** Analyze a local skills folder: same result shape as the GitHub analysis. */
+async function analyzeLocal(ctx, localPath, lang, deeper) {
+  const files = await findLocalSkillDocs(localPath, deeper === true ? 3 : 2)
+  if (files.length === 0) {
+    if (deeper !== true) {
+      const deeperFiles = await findLocalSkillDocs(localPath, 3)
+      if (deeperFiles.length > 0) {
+        return { ok: true, local: true, skills: [], needsDeeper: true, deeperCount: deeperFiles.length }
+      }
+    }
+    return { ok: true, local: true, skills: [] }
+  }
+  const skills = []
+  for (const file of files) {
+    let raw = ''
+    try {
+      raw = await fsp.readFile(file, 'utf8')
+    } catch {
+      continue
+    }
+    const frontmatter = parseFrontmatter(raw)
+    const dirName = path.basename(path.dirname(file))
+    const name = frontmatter.name !== undefined && frontmatter.name !== '' ? frontmatter.name : dirName
+    const description = frontmatter.description !== undefined ? frontmatter.description : ''
+    const summary = await summarizeText(ctx, `Local path: ${path.dirname(file)}`, raw, name, description, lang)
+    skills.push({ name, description, summary, path: file })
+  }
+  return { ok: true, local: true, skills }
 }
 
 /**
@@ -589,7 +661,34 @@ async function analyzeRepository(ctx, gh, lang) {
   return { ok: true, ref, skills }
 }
 
-/** Fetch, scan and (when allowed) install one skill directory from a repo. */
+/** Scan and (when allowed) write the collected skill files to the user root. */
+async function writeSkillContents(contents, fallbackName, confirm, force) {
+  if (contents.length === 0) return { ok: false, error: 'no readable files found for this skill' }
+  const findings = scanContents(contents)
+  const verdict = verdictOf(findings)
+  if (verdict === 'block' && force !== true) return { ok: false, verdict, findings }
+  if (verdict === 'warn' && confirm !== true) return { ok: false, needsConfirm: true, verdict, findings }
+
+  const skillDoc = contents.find((content) => /SKILL\.md$/i.test(content.relPath))
+  const frontmatter = skillDoc !== undefined ? parseFrontmatter(skillDoc.text) : {}
+  const name = frontmatter.name !== undefined && frontmatter.name !== '' ? frontmatter.name : fallbackName
+  if (!/^[a-z0-9][a-z0-9-]*$/.test(name)) {
+    return { ok: false, error: `invalid skill name "${name}" (kebab-case required)` }
+  }
+  const destination = path.join(userSkillRoot(), name)
+  if (await statSafe(destination) !== null) {
+    return { ok: false, error: `skill "${name}" already exists in the user folder` }
+  }
+  for (const content of contents) {
+    const target = resolveWithin(destination, path.join(destination, content.relPath))
+    if (target === null) continue
+    await fsp.mkdir(path.dirname(target), { recursive: true })
+    await fsp.writeFile(target, content.text, 'utf8')
+  }
+  return { ok: true, verdict, findings, installedPath: destination, name }
+}
+
+/** Fetch a skill directory from GitHub, then scan and write it. */
 async function installSkill(ctx, gh, ref, skillPath, confirm, force) {
   const resolved = await resolveRepoTree({ ...gh, ref: ref ?? null })
   const useRef = resolved.ref
@@ -612,29 +711,49 @@ async function installSkill(ctx, gh, ref, skillPath, confirm, force) {
     const relPath = dir === '.' ? entry.path : entry.path.slice(dir.length + 1)
     contents.push({ relPath, text })
   }
-  if (contents.length === 0) return { ok: false, error: 'no readable files found for this skill' }
-  const findings = scanContents(contents)
-  const verdict = verdictOf(findings)
-  if (verdict === 'block' && force !== true) return { ok: false, verdict, findings }
-  if (verdict === 'warn' && confirm !== true) return { ok: false, needsConfirm: true, verdict, findings }
+  return writeSkillContents(contents, path.posix.basename(dir), confirm, force)
+}
 
-  const skillDoc = contents.find((content) => /SKILL\.md$/i.test(content.relPath))
-  const frontmatter = skillDoc !== undefined ? parseFrontmatter(skillDoc.text) : {}
-  const name = frontmatter.name !== undefined && frontmatter.name !== '' ? frontmatter.name : path.posix.basename(dir)
-  if (!/^[a-z0-9][a-z0-9-]*$/.test(name)) {
-    return { ok: false, error: `invalid skill name "${name}" (kebab-case required)` }
+/** Read a skill directory from a local folder, then scan and write it. */
+async function installLocalSkill(ctx, localPath, skillPath, confirm, force) {
+  const target = path.resolve(expandHome(skillPath))
+  const targetStat = await statSafe(target)
+  let dir
+  if (targetStat !== null && targetStat.isFile()) dir = path.dirname(target)
+  else if (targetStat !== null && targetStat.isDirectory()) dir = target
+  else throw Object.assign(new Error('local skill path not found'), { status: 400 })
+  const contents = []
+  async function walk(current, relative) {
+    if (contents.length >= MAX_FILES_PER_SKILL) return
+    let names = []
+    try {
+      names = await fsp.readdir(current)
+    } catch {
+      return
+    }
+    for (const name of names) {
+      if (name === '.git' || name === 'node_modules' || name === '.dsh' || name === '.trash') continue
+      const full = path.join(current, name)
+      const relativePath = relative === '' ? name : relative + '/' + name
+      const stat = await statSafe(full)
+      if (stat === null) continue
+      if (stat.isDirectory()) {
+        await walk(full, relativePath)
+        continue
+      }
+      if (!stat.isFile() || stat.size > MAX_FILE_BYTES) continue
+      let buffer
+      try {
+        buffer = await fsp.readFile(full)
+      } catch {
+        continue
+      }
+      if (buffer.includes(0)) continue
+      contents.push({ relPath: relativePath, text: buffer.toString('utf8') })
+    }
   }
-  const destination = path.join(userSkillRoot(), name)
-  if (await statSafe(destination) !== null) {
-    return { ok: false, error: `skill "${name}" already exists in the user folder` }
-  }
-  for (const content of contents) {
-    const target = resolveWithin(destination, path.join(destination, content.relPath))
-    if (target === null) continue
-    await fsp.mkdir(path.dirname(target), { recursive: true })
-    await fsp.writeFile(target, content.text, 'utf8')
-  }
-  return { ok: true, verdict, findings, installedPath: destination, name }
+  await walk(dir, '')
+  return writeSkillContents(contents, path.basename(dir), confirm, force)
 }
 
 // ---------------------------------------------------------------------------
@@ -676,6 +795,10 @@ export function apply(ctx) {
           return
         }
         if (method === 'analyze') {
+          if (typeof body.localPath === 'string' && body.localPath.trim() !== '') {
+            sendJson(res, 200, await analyzeLocal(ctx, body.localPath, body.lang, body.deeper === true))
+            return
+          }
           const gh = parseGithub(body.url)
           if (gh === null) {
             fail(res, 400, 'unsupported GitHub URL')
@@ -708,6 +831,11 @@ export function apply(ctx) {
           return
         }
         if (method === 'install') {
+          if (typeof body.localPath === 'string' && body.localPath.trim() !== '') {
+            const result = await installLocalSkill(ctx, body.localPath, String(body.path ?? ''), body.confirm === true, body.force === true)
+            sendJson(res, 200, result)
+            return
+          }
           const gh = parseGithub(body.url)
           if (gh === null) {
             fail(res, 400, 'unsupported GitHub URL')

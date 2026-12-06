@@ -1,7 +1,7 @@
 {
   "name": "dsh-skills-panel",
   "version": "0.1.0",
-  "description": "Skills manager panel for DeepSeek Harness: list, disable, delete, move project-to-user, install from GitHub with a security scan.",
+  "description": "Skills manager panel for DeepSeek Harness: list, disable, delete, move project-to-user, install from GitHub or a local folder with a security scan.",
   "type": "module",
   "license": "MIT",
   "author": "super-nono4ka",

@@ -1,0 +1,55 @@
+{
+  "name": "dsh-skills-panel",
+  "version": "0.1.0",
+  "description": "Skills manager panel for DeepSeek Harness: list, disable, delete, move project-to-user, install from GitHub with a security scan.",
+  "type": "module",
+  "license": "MIT",
+  "author": "super-nono4ka",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/super-nono4ka/dsh-skills-panel.git"
+  },
+  "homepage": "https://github.com/super-nono4ka/dsh-skills-panel#readme",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "skills",
+    "plugin"
+  ],
+  "engines": {
+    "node": ">=20",
+    "dsh": ">=0.2.2-rc.3 <0.3.0"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg",
+    "README.md",
+    "LICENSE"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-settings"
+      ]
+    }
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

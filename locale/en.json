@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Skills",
+    "description": "Manage local and project skills: disable, delete, move to the user folder, and install skills from GitHub with a security scan.",
+    "detail": "docs/DETAIL.md"
+  }
+}
